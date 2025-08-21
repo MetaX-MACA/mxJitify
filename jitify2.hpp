@@ -1160,7 +1160,7 @@ class DynamicLibrary {
 
   void close() { lib_.reset(); }
 
-  explicit operator bool() const { return static_cast<bool>(lib_); }
+  explicit operator bool() const { return error_.empty(); }
   const std::string& error() const { return error_; }
 
   template <typename ResultType, typename... Args>
@@ -1192,7 +1192,11 @@ class LibCuda
 #if defined(_WIN32) || defined(_WIN64)
         "nvcuda.dll";
 #else
+#if defined(MGPU_BUILD)
+        "libruntime_cu.so";
+#else
         "libcuda.so";
+#endif
 #endif
     this->open(libname.c_str());
 #endif  // !JITIFY_LINK_CUDA_STATIC
@@ -2330,7 +2334,11 @@ class LibNvrtc
 #if defined(_WIN32) || defined(_WIN64)
         "nvrtc64_" + major_str + ".dll";
 #else
+#if defined(MGPU_BUILD)
         "libnvrtc.so." + major_str;
+#else
+        "libmcruntime.so";
+#endif
 #endif
     if (!this->open(libname.c_str())) {
       // Fall back to a brute-force search over minor versions.
@@ -2339,7 +2347,11 @@ class LibNvrtc
         // TODO: Why does the filename have _0 on the end (not in docs)?
         libname = "nvrtc64_" + major_str + std::to_string(minor) + "_0.dll";
 #else
+#if defined(MGPU_BUILD)
+        libname =  "libruntime_cu.so";
+#else
         libname = "libnvrtc.so." + major_str + "." + std::to_string(minor);
+#endif
 #endif
         if (this->open(libname.c_str())) break;
       }
@@ -2836,7 +2848,15 @@ inline bool compile_program(
   size_t num_headers = header_sources.size();
   header_names_c.reserve(num_headers);
   header_sources_c.reserve(num_headers);
+  //--std::cout << "  ****** print compile input name is: " << name << ", with header count " << num_headers << std::endl;
+
   for (const auto& name_source : header_sources) {
+#if defined(MGPU_BUILD)   
+    if (name == name_source.first) {
+      num_headers--;
+      continue;
+    }
+#endif
     header_names_c.push_back(name_source.first.c_str());
     header_sources_c.push_back(name_source.second.c_str());
   }
@@ -3428,45 +3448,7 @@ JITIFY_DEFINE_C_AND_CXX_HEADERS(float, R"(
                                 "");
 
 JITIFY_DEFINE_C_AND_CXX_HEADERS(limits, R"(
-#if defined _WIN32 || defined _WIN64
- #define __WORDSIZE 32
-#else
- #if defined(__LP64__) || (defined __x86_64__ && !defined __ILP32__)
-  #define __WORDSIZE 64
- #else
-  #define __WORDSIZE 32
- #endif
-#endif
-#define MB_LEN_MAX  16
-#define CHAR_BIT    8
-#define SCHAR_MIN   (-128)
-#define SCHAR_MAX   127
-#define UCHAR_MAX   255
-enum {
-    _JITIFY_CHAR_IS_UNSIGNED = ((char)-1 >= 0),
-    CHAR_MIN = (_JITIFY_CHAR_IS_UNSIGNED ? 0 : SCHAR_MIN),
-    CHAR_MAX = (_JITIFY_CHAR_IS_UNSIGNED ? UCHAR_MAX : SCHAR_MAX),
-};
-#define SHRT_MIN    (-SHRT_MAX - 1)
-#define SHRT_MAX    0x7fff
-#define USHRT_MAX   0xffff
-#define INT_MIN     (-INT_MAX - 1)
-#define INT_MAX     0x7fffffff
-#define UINT_MAX    0xffffffff
-#if __WORDSIZE == 64
- # define LONG_MAX  LLONG_MAX
-#else
- # define LONG_MAX  UINT_MAX
-#endif
-#define LONG_MIN    (-LONG_MAX - 1)
-#if __WORDSIZE == 64
- #define ULONG_MAX  ULLONG_MAX
-#else
- #define ULONG_MAX  UINT_MAX
-#endif
-#define LLONG_MAX  0x7fffffffffffffff
-#define LLONG_MIN  (-LLONG_MAX - 1)
-#define ULLONG_MAX 0xffffffffffffffff
+#include <cuda/std/climits>
 )",
                                 "");
 
@@ -3616,27 +3598,8 @@ using ::ptrdiff_t;
 
 JITIFY_DEFINE_C_AND_CXX_HEADERS(stdint, R"(
 #include <climits>
-#define INT8_MIN SCHAR_MIN
-#define INT16_MIN SHRT_MIN
-#define INT32_MIN INT_MIN
-#define INT64_MIN LLONG_MIN
-#define INT8_MAX SCHAR_MAX
-#define INT16_MAX SHRT_MAX
-#define INT32_MAX INT_MAX
-#define INT64_MAX LLONG_MAX
-#define UINT8_MAX UCHAR_MAX
-#define UINT16_MAX USHRT_MAX
-#define UINT32_MAX UINT_MAX
-#define UINT64_MAX ULLONG_MAX
-#define INTPTR_MIN LONG_MIN
-#define INTMAX_MIN LLONG_MIN
-#define INTPTR_MAX LONG_MAX
-#define INTMAX_MAX LLONG_MAX
-#define UINTPTR_MAX ULONG_MAX
-#define UINTMAX_MAX ULLONG_MAX
-#define PTRDIFF_MIN INTPTR_MIN
-#define PTRDIFF_MAX INTPTR_MAX
-#define SIZE_MAX UINT64_MAX
+#include <cuda/std/climits>
+#include <cuda/std/cstdint>
 #define _JITIFY_WCHAR_T_IS_UNSIGNED ((wchar_t)-1 >= 0)
 #define WCHAR_MIN                                                      \
     (sizeof(wchar_t) == 2 ? _JITIFY_WCHAR_T_IS_UNSIGNED ? 0 : SHRT_MIN \
@@ -3659,7 +3622,6 @@ typedef signed short int_least16_t;
 typedef signed int int_least32_t;
 typedef signed long long int_least64_t;
 typedef signed long long intmax_t;
-typedef signed long intptr_t;  // optional
 typedef unsigned char uint8_t;
 typedef unsigned short uint16_t;
 typedef unsigned int uint32_t;
@@ -3673,11 +3635,6 @@ typedef unsigned short uint_least16_t;
 typedef unsigned int uint_least32_t;
 typedef unsigned long long uint_least64_t;
 typedef unsigned long long uintmax_t;
-#if defined _WIN32 || defined _WIN64
-typedef unsigned long long uintptr_t;  // optional
-#else  // not Windows
-typedef unsigned long uintptr_t;  // optional
-#endif
 )");
 
 JITIFY_DEFINE_C_AND_CXX_HEADERS(stdio, "#include <cstddef>", R"(
@@ -4688,6 +4645,61 @@ static const StringMap& get_jitsafe_headers_map() {
   return jitsafe_headers_map;
 }
 
+/* mxcc compile log:
+  case1: /tmp/961c60324319a38c5668e3c3b5cf774f/./cpp/src/binaryop/jit/kernel.cu:2:10: fatal error: 'cudf/fixed_point/fixed_point.hpp' file not found
+  case2: ./cudf/fixed_point/fixed_point.hpp:3:10: fatal error: 'cudf/detail/utilities/assert.cuh' file not found
+  case3:  /tmp/9987848e29516f6aee0d3d38d6c9bb3c/./cpp/src/binaryop/jit/detail/libcxx/include/climits:5:10: fatal error: '__config' file not found
+*/
+inline bool extract_include_info_from_compile_error_maca(const std::string& src_name, const std::string& log,
+                                                    std::string* name,
+                                                    std::string* parent,
+                                                    int* line_num) {
+  static const StringVec pattern = {" file not found"};
+  for (auto& p : pattern) {
+    size_t beg = log.find(p);
+    if (beg != std::string::npos) {
+      // get the not found header name
+      size_t right_pos = log.rfind("'", beg);
+      if (right_pos == std::string::npos) {
+        return false;
+      }
+
+      size_t left_pos = log.rfind("'", right_pos - 1);
+      if (left_pos == std::string::npos) {
+        return false;
+      }
+      *name = log.substr(left_pos + 1, right_pos - (left_pos + 1));
+
+      // get the parant file name
+      size_t line_beg = log.rfind("\n", beg);
+      if (line_beg == std::string::npos) {
+        line_beg = 0;
+      } else {
+        line_beg += 1;
+      }
+
+      size_t parent_left = 0;
+      if (log.substr(line_beg, 4) == "/tmp") {
+        std::string src_base = detail::path_base(src_name);
+        parent_left = log.find(src_base, line_beg);
+        parent_left += (src_base.length() + 1);
+      } else {
+        parent_left = log.find(".", line_beg);
+        parent_left += 2;
+      }
+
+      size_t parent_right = log.find(":", parent_left);
+      *parent = log.substr(parent_left, parent_right - parent_left);
+      *line_num = std::atoi(
+          log.substr(parent_right + 1, log.find(":", parent_right + 1) - (parent_right + 1))
+              .c_str());
+
+      return true;
+    }
+  }
+  return false;
+}
+
 inline bool extract_include_info_from_compile_error(const std::string& log,
                                                     std::string* name,
                                                     std::string* parent,
@@ -5357,13 +5369,20 @@ inline PreprocessedProgram PreprocessedProgram::preprocess(
     std::string compiler_options_msg = detail::string_join(
         compiler_options, " ", "Compiler options: \"", "\"\n");
     std::string compile_error;
+
     while (!detail::compile_program(name, source, header_sources,
                                     compiler_options, &compile_error,
                                     &compile_log)) {
+
       std::string include_name, include_parent;
       int line_num = 0;
+#if defined(MGPU_BUILD)
+      if (!detail::extract_include_info_from_compile_error_maca(
+              name, compile_log, &include_name, &include_parent, &line_num)) {
+#else
       if (!detail::extract_include_info_from_compile_error(
               compile_log, &include_name, &include_parent, &line_num)) {
+#endif
         // There was a non include-related compilation error.
         return Error("Compilation failed: " + compile_error + "\n" +
                      compiler_options_msg + compile_log);
